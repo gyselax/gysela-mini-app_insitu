@@ -64,6 +64,7 @@ from processing.moments import fluid_moments
 from processing.per_chunk_netcdf import chunk_writes
 
 CHECKPOINT_WRITE_DONE = "checkpoint_write_done"
+ANALYTICS_DONE = "analytics_done"
 
 # Absolute paths, as the Dask workers write into these files too
 FLUID_MOMENTS_DIR = Path("fluid_moments").resolve()
@@ -289,9 +290,14 @@ with contextlib.ExitStack() as sampling:
         sampling.enter_context(TaskTimerCallback(RAY_TASKS_DIR))
     t0 = time.time()
 
-    deisa.execute_callbacks()
-    if checkpoint_thread is not None:
-        checkpoint_thread.join()
+    try:
+        deisa.execute_callbacks()
+        if checkpoint_thread is not None:
+            checkpoint_thread.join()
+    finally:
+        # The simulation owns the arrays it sends to deisa-ray, so it waits for this before exiting
+        if DEISA_VERSION == "ray":
+            deisa.set(ANALYTICS_DONE, 1, 0)
 
     print("Time analytics:", time.time() - t0, flush=True)
     print("Time diagnostics:", timers["diagnostics"], flush=True)

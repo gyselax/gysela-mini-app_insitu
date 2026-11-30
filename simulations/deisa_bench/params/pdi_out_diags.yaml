@@ -97,6 +97,9 @@ plugins:
           comm = MPI.COMM_WORLD
           rank = comm.Get_rank()
           CHECKPOINT_WRITE_DONE = "checkpoint_write_done"
+          ANALYTICS_DONE = "analytics_done"
+          # Longest wait for the analytics at the end of the simulation, in seconds
+          ANALYTICS_TIMEOUT = 300
 
           if rank == 0:
             pycall_time = 0.0
@@ -239,6 +242,21 @@ plugins:
           if rank == 0:
             pycall_time += time.time() - t0
             print("Time pycall:", pycall_time, flush=True)
+
+          # With deisa-ray, the arrays sent by a rank are lost when it exits, and Bridge.close
+          # does not wait for the analytics. Bridge.get is collective, so all the ranks leave
+          # the loop together.
+          if DEISA_VERSION == "ray":
+            t0 = time.time()
+            for _ in range(ANALYTICS_TIMEOUT):
+              if bridge.get(ANALYTICS_DONE, timestep=0):
+                break
+              time.sleep(1)
+            else:
+              if rank == 0:
+                print(f"The analytics have not finished after {ANALYTICS_TIMEOUT} s: exiting without them", flush=True)
+            if rank == 0:
+              print("Time waiting for analytics:", time.time() - t0, flush=True)
   decl_hdf5:
     - file: '${fdistribu_filename}'
       communicator: $MPI_COMM_WORLD
