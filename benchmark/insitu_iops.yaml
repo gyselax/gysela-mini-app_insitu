@@ -45,7 +45,7 @@ vars:
     type: int
     sweep:
       mode: list
-      values: [0,1]
+      values: [1]
 
   mpi_ranks:
     type: int
@@ -475,7 +475,7 @@ machines:
           #SBATCH --job-name=gys_deisa_bench
           #SBATCH --output={{ execution_dir }}/slurm-%j.log
           #SBATCH --nodes={{ nodes  }}
-          #SBATCH --time=00:20:00
+          #SBATCH --time=00:15:00
           #SBATCH --gpus-per-node=8
           #SBATCH --constraint="MI250"
           #SBATCH --account=gen2224
@@ -701,7 +701,7 @@ machines:
 
           unset LUA_PATH LUA_CPATH
 
-          export PYTHONPATH="${BASE_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
+          export PYTHONPATH="${BASE_DIR}${PYTHONPATH:+:${PYTHONPATH}}:${VIRTUAL_ENV}/lib/python3.13/site-packages"
 
           export GYS_DIAG_MODE={{ diag_mode }}
           export OMP_NUM_THREADS=1
