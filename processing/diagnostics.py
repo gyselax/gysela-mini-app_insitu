@@ -5,7 +5,8 @@
   - fifth-order time derivative of the fdistribu hyperblock, wherever its stencil is
     available, written to hyperblock_dfdt/dfdistribu_dt_iter<iter>.h5.
 - Whenever the previous checkpoint has been written: checkpoint of fdistribu, written to
-  checkpoint/fdistribu_iter<iter>_<host>.h5 with one file per node.
+  checkpoint/fdistribu_iter<iter>_c<chunk>.h5 with one file per chunk, <chunk> being the chunk
+  location (i-j-...), by the task holding the chunk (see processing/per_chunk_netcdf.py).
 - Every Output.nbiter_pca iterations: mergeable PCA of fdistribu.
 
 What the simulation shares and when is set in simulations/deisa_bench/params/pdi_out_diags.yaml.
@@ -31,6 +32,8 @@ import time
 import traceback
 from pathlib import Path
 
+import dask
+import dask.array as da
 import matplotlib.pyplot as plt
 import pandas as pd
 import xarray as xr
@@ -58,7 +61,7 @@ else:
 from processing.finite_differences import FD_POINTS, FD_TARGET_INDEX, derivative_weights
 from processing.hyperblock import HYPERBLOCK_SPECIES, hyperblock_slices
 from processing.moments import fluid_moments
-from processing.per_node_hdf5 import submit_per_node_ray, write_per_node
+from processing.per_chunk_netcdf import chunk_writes
 
 CHECKPOINT_WRITE_DONE = "checkpoint_write_done"
 
@@ -93,7 +96,7 @@ checkpoint_thread = None
 
 
 def _acknowledge_when_written(iteration, writes, t0):
-    """Wait for the per-node writes of a deisa-ray checkpoint, then acknowledge it.
+    """Wait for the per-chunk writes of a deisa-ray checkpoint, then acknowledge it.
 
     A failed write is reported and acknowledged too, so that the simulation keeps
     launching checkpoints.
@@ -190,7 +193,7 @@ def write_hyperblock_derivative(fdistribu_hyperblock, fdistribu, deltat, MeshX, 
 @deisa.register("fdistribu", "checkpoint_trigger", "deltat", "MeshX", "MeshY", "MeshVx", "MeshVy",
                 **REGISTER_OPTIONS)
 def write_checkpoint(fdistribu, checkpoint_trigger, deltat, MeshX, MeshY, MeshVx, MeshVy):
-    """Write fdistribu with one file per node, then acknowledge the write.
+    """Write fdistribu with one file per chunk, then acknowledge the write.
 
     Fires at the diagnostic steps where the simulation sends checkpoint_trigger, i.e.
     as soon as the previous checkpoint has been written. The acknowledgement is sent
@@ -202,14 +205,7 @@ def write_checkpoint(fdistribu, checkpoint_trigger, deltat, MeshX, MeshY, MeshVx
     t0 = time.time()
     iteration = int(fdistribu[-1].t)
     try:
-        write_per_node(
-            deisa.client,
-            fdistribu[-1],
-            {"x": MeshX[-1], "y": MeshY[-1], "vx": MeshVx[-1], "vy": MeshVy[-1]},
-            CHECKPOINT_DIR,
-            prefix=f"fdistribu_iter{iteration:05d}",
-            attrs={"iter": iteration, "time": iteration * float(deltat[-1][0])},
-        )
+        checkpoint_writes(fdistribu, deltat, MeshX, MeshY, MeshVx, MeshVy).compute()
     except Exception:
         print(f"Checkpoint of iter {iteration} failed:", flush=True)
         traceback.print_exc()
@@ -218,20 +214,37 @@ def write_checkpoint(fdistribu, checkpoint_trigger, deltat, MeshX, MeshY, MeshVx
         _add_time("checkpoint", t0)
 
 
+def checkpoint_writes(fdistribu, deltat, MeshX, MeshY, MeshVx, MeshVy):
+    """Dask array whose computation writes the checkpoint of fdistribu, one file per chunk."""
+    iteration = int(fdistribu[-1].t)
+    meshes = da.compute(MeshX[-1], MeshY[-1], MeshVx[-1], MeshVy[-1])
+    return chunk_writes(
+        {"fdistribu": fdistribu[-1]},
+        ("species", "x", "y", "vx", "vy"),
+        {"species": range(fdistribu[-1].shape[0]), **dict(zip(("x", "y", "vx", "vy"), meshes))},
+        CHECKPOINT_DIR,
+        prefix=f"fdistribu_iter{iteration:05d}",
+        attrs={"iter": iteration, "time": iteration * float(deltat[-1][0])},
+    )
+
+
 def start_checkpoint_ray(fdistribu, deltat, MeshX, MeshY, MeshVx, MeshVy):
-    """Start the per-node writes of the checkpoint, and a thread acknowledging them once
-    they have finished, then return without waiting for them."""
+    """Start the per-chunk writes of the checkpoint, and a thread acknowledging them once
+    they have finished, then return without waiting for them.
+
+    With ray_persist, Ray's dask scheduler returns as soon as the write tasks are submitted,
+    with the references of their results. The graph is not optimized, as fusing a chunk into its
+    write task hides its reference from Ray, which then cannot run the task where the chunk is.
+    """
     global checkpoint_thread
     t0 = time.time()
     iteration = int(fdistribu[-1].t)
     try:
-        writes = submit_per_node_ray(
-            fdistribu[-1],
-            {"x": MeshX[-1], "y": MeshY[-1], "vx": MeshVx[-1], "vy": MeshVy[-1]},
-            CHECKPOINT_DIR,
-            prefix=f"fdistribu_iter{iteration:05d}",
-            attrs={"iter": iteration, "time": iteration * float(deltat[-1][0])},
-        )
+        (persisted,) = dask.persist(
+            checkpoint_writes(fdistribu, deltat, MeshX, MeshY, MeshVx, MeshVy), ray_persist=True, optimize_graph=False)
+        graph = persisted.__dask_graph__()
+        # Graph values are the result references, possibly wrapped in a DataNode
+        writes = [getattr(graph[key], "value", graph[key]) for key in dask.core.flatten(persisted.__dask_keys__())]
     except Exception:
         print(f"Checkpoint of iter {iteration} failed:", flush=True)
         traceback.print_exc()

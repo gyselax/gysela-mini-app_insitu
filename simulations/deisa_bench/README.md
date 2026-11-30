@@ -16,7 +16,7 @@
 | `../../processing/moments.py` | Fluid moments of `fdistribu`. |
 | `../../processing/finite_differences.py` | Fifth-order finite-difference weights in time. |
 | `../../processing/hyperblock.py` | Position of the hyperblock and of each rank's piece of it. |
-| `../../processing/per_node_hdf5.py` | Per-node HDF5 output of the checkpoints. |
+| `../../processing/per_chunk_netcdf.py` | Output with one netCDF (HDF5) file per chunk, written where the chunk is held. |
 | `../../benchmark/iops_isav.yaml` | IOPS benchmark campaign. |
 
 ## Configuration
