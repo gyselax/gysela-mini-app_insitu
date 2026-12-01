@@ -268,7 +268,9 @@ def mergeable_pca(fdistribu_pca):
     t_start = time.time()
     # Features along x and y, which is never split across ranks. x and y are moved to the last axes
     # because MergeablePCA only orders the axes correctly when the feature axes are already last.
-    pca = MergeablePCA(n_components=3, feature_axes=(3, 4), local_rank=8).fit(x.transpose(0, 3, 4, 1, 2))
+    # pca = MergeablePCA(n_components=3, feature_axes=(3, 4), local_rank=8).fit(x.transpose(0, 3, 4, 1, 2))
+    # Using a rechunk to use 128MiB chunks for simu_index=1 ( (x, y).shape = (512, 512) )
+    pca = MergeablePCA(n_components=3, feature_axes=(3, 4), local_rank=8).fit(x.transpose(0, 3, 4, 1, 2).rechunk({1: 1, 2: 64}))
     # Features along x, which is never split across ranks. x is moved to the last axis because
     # MergeablePCA only orders the axes correctly when the feature axes are already last.
     # pca = MergeablePCA(n_components=3, feature_axes=(4,)).fit(x.transpose(0, 2, 3, 4, 1))
