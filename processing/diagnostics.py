@@ -49,6 +49,8 @@ if DEISA_VERSION == "ray":
     from deisa.ray.types import Window
     from ray.util.dask import RayDaskCallback
 
+    from processing.ray_memory_sampler import RayMemorySampler
+
     # deisa-ray has no precompute option
     REGISTER_OPTIONS = {}
 elif DEISA_VERSION == "dask":
@@ -372,6 +374,18 @@ if DEISA_VERSION == "dask":
         "all_callbacks": MemorySampler(),
         "spilled_memory": MemorySampler(),
     }
+elif DEISA_VERSION == "ray":
+    # Same two labels, sampled from the Ray object store and the spill directory
+    samplers = {
+        "all_callbacks": RayMemorySampler(),
+        "spilled_memory": RayMemorySampler(),
+    }
+
+# Closest measure to display in the summary, per backend
+measures = {
+    "all_callbacks": "process" if DEISA_VERSION == "dask" else "object_store",
+    "spilled_memory": "spilled",
+}
 
 with contextlib.ExitStack() as sampling:
     if samplers:
@@ -400,6 +414,21 @@ with contextlib.ExitStack() as sampling:
     print("Time hyperblock:", timers["hyperblock"], flush=True)
     print("Time checkpoint:", timers["checkpoint"], flush=True)
     print("Time pca:", timers["pca"], flush=True)
+
+    # Same lines for both backends, so the two analytics.log can be diffed directly.
+    # Dask "process" is the workers' RSS, Ray "object_store" is what the object store
+    # holds: those are the closest analogues, not the same quantity (see
+    # processing/ray_memory_sampler.py).
+    for label in measures:
+        values = [value for _, value in samplers[label].samples.get(label, [])]
+        if values:
+            print(
+                f"Memory [{label}] ({measures[label]}): peak={max(values) / 2**30:.2f} GiB "
+                f"mean={sum(values) / len(values) / 2**30:.2f} GiB samples={len(values)}",
+                flush=True,
+            )
+        else:
+            print(f"Memory [{label}] ({measures[label]}): no samples", flush=True)
 
 if DEISA_VERSION == "ray":
     ray.timeline(filename=RAY_TIMELINE)
