@@ -258,15 +258,22 @@ def start_checkpoint_ray(fdistribu, deltat, MeshX, MeshY, MeshVx, MeshVy):
 
 @deisa.register("fdistribu_pca", **REGISTER_OPTIONS)
 def mergeable_pca(fdistribu_pca):
-    """Mergeable PCA of fdistribu, every Output.nbiter_pca iterations."""
+    """Mergeable PCA of the vx slab of fdistribu, every Output.nbiter_pca iterations."""
     x = fdistribu_pca[-1]
+    iteration = int(x.t)
 
     t_start = time.time()
-    pca = MergeablePCA(n_components=3, feature_axes=(1,)).fit(x)
+    # Features along x and y, which is never split across ranks. x and y are moved to the last axes
+    # because MergeablePCA only orders the axes correctly when the feature axes are already last.
+    pca = MergeablePCA(n_components=3, feature_axes=(3, 4), local_rank=8).fit(x.transpose(0, 3, 4, 1, 2))
+    # Features along x, which is never split across ranks. x is moved to the last axis because
+    # MergeablePCA only orders the axes correctly when the feature axes are already last.
+    # pca = MergeablePCA(n_components=3, feature_axes=(4,)).fit(x.transpose(0, 2, 3, 4, 1))
     t_end = time.time()
 
-    print(f"[pca] t={x.timestep} start={t_start:.6f} end={t_end:.6f} duration={t_end - t_start:.3f}s "
-          f"explained_ratio={pca.explained_variance_ratio_.round(4).tolist()}", flush=True)
+    print(f"[pca] t={iteration} shape={x.shape} start={t_start:.6f} end={t_end:.6f} "
+          f"duration={t_end - t_start:.3f}s explained_ratio={pca.explained_variance_ratio_.round(4).tolist()}",
+          flush=True)
     _add_time("pca", t_start)
 
 
@@ -331,3 +338,4 @@ for name, filename in csv_files.items():
         columns=["time", "memory"],
     )
     df.to_csv(filename, index=False)
+

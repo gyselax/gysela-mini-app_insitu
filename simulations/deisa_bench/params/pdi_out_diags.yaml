@@ -94,6 +94,7 @@ plugins:
               raise ValueError(f"DEISA_VERSION must be 'dask' or 'ray', got {DEISA_VERSION!r}.")
 
           from processing.hyperblock import hyperblock_piece
+          from processing.pca_slab import pca_piece
           comm = MPI.COMM_WORLD
           rank = comm.Get_rank()
           CHECKPOINT_WRITE_DONE = "checkpoint_write_done"
@@ -154,13 +155,17 @@ plugins:
           }
           arrays_metadata = {
               "fdistribu":     fdistribu_layout,
-              "fdistribu_pca": fdistribu_layout,
           }
 
           # Only the ranks holding a part of the hyperblock send it
           hyperblock_layout, hyperblock_selection = hyperblock_piece(global_shape, local_shape, local_starts)
           if hyperblock_layout is not None:
             arrays_metadata["fdistribu_hyperblock"] = hyperblock_layout
+
+          # Only the ranks holding a part of the vx slab used for the PCA send it
+          pca_layout, pca_selection = pca_piece(global_shape, local_shape, local_starts)
+          if pca_layout is not None:
+            arrays_metadata["fdistribu_pca"] = pca_layout
 
           # Arrays sent by rank 0 only
           if rank == 0:
@@ -198,8 +203,8 @@ plugins:
           if timestep % int(nbstep_diag) == 0:
             share_with_analytics(fdistribu, timestep, deltat, write_pending,
                                  {"MeshX": MeshX, "MeshY": MeshY, "MeshVx": MeshVx, "MeshVy": MeshVy})
-          if int(nbstep_pca) > 0 and timestep > 0 and timestep % int(nbstep_pca) == 0:
-            bridge.send("fdistribu_pca", fdistribu, timestep)
+          if pca_layout is not None and int(nbstep_pca) > 0 and timestep > 0 and timestep % int(nbstep_pca) == 0:
+            bridge.send("fdistribu_pca", np.ascontiguousarray(fdistribu[pca_selection]), timestep)
 
           if rank == 0:
             if timestep % 10 == 0:
@@ -224,8 +229,8 @@ plugins:
           timestep = int(it) + int(iter_offset)
           share_with_analytics(fdistribu, timestep, deltat, write_pending,
                                {"MeshX": MeshX, "MeshY": MeshY, "MeshVx": MeshVx, "MeshVy": MeshVy})
-          if int(nbstep_pca) > 0 and timestep > 0 and timestep % int(nbstep_pca) == 0:
-            bridge.send("fdistribu_pca", fdistribu, timestep)
+          if pca_layout is not None and int(nbstep_pca) > 0 and timestep > 0 and timestep % int(nbstep_pca) == 0:
+            bridge.send("fdistribu_pca", np.ascontiguousarray(fdistribu[pca_selection]), timestep)
 
           if rank == 0:
             pycall_time += time.time() - t0
