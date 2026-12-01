@@ -200,6 +200,8 @@ plugins:
             print(f"------ iteration {it} - {time.time() - tbegin} ------", flush=True)
 
           timestep = int(it) + int(iter_offset)
+          if rank == 0:
+            print(f"[gantt] timestep={timestep} time={time.time():.6f}", flush=True)
           if timestep % int(nbstep_diag) == 0:
             share_with_analytics(fdistribu, timestep, deltat, write_pending,
                                  {"MeshX": MeshX, "MeshY": MeshY, "MeshVx": MeshVx, "MeshVy": MeshVy})
@@ -227,6 +229,8 @@ plugins:
             t0 = time.time()
 
           timestep = int(it) + int(iter_offset)
+          if rank == 0:
+            print(f"[gantt] timestep={timestep} time={time.time():.6f}", flush=True)
           share_with_analytics(fdistribu, timestep, deltat, write_pending,
                                {"MeshX": MeshX, "MeshY": MeshY, "MeshVx": MeshVx, "MeshVy": MeshVy})
           if pca_layout is not None and int(nbstep_pca) > 0 and timestep > 0 and timestep % int(nbstep_pca) == 0:
@@ -241,6 +245,7 @@ plugins:
         exec: |
           if rank == 0:
             t0 = time.time()
+            print(f"[gantt] end time={t0:.6f}", flush=True)
 
           bridge.close(int(it) + int(iter_offset))
 

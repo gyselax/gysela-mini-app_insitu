@@ -1017,6 +1017,16 @@ machines:
           wait "${SIM_PID}" || SIM_RC=$?
           echo "Simulation over (rc=${SIM_RC})"
 
+          # -----------------------------------------------------------------------------
+          # Gantt diagrams (a failure here does not fail the job)
+          # -----------------------------------------------------------------------------
+          python3 "${BASE_DIR}/processing/utils/plot_gantt.py" "${LOG_DIR}" \
+            -o "${LOG_DIR}/callback_gantt.png" >"${LOG_DIR}/gantt.log" 2>&1 ||
+            echo "WARNING: no callback Gantt, see gantt.log" >&2
+          python3 "${BASE_DIR}/processing/utils/plot_task_gantt.py" "${LOG_DIR}" \
+            -o "${LOG_DIR}/task_gantt.png" >>"${LOG_DIR}/gantt.log" 2>&1 ||
+            echo "WARNING: no task Gantt, see gantt.log" >&2
+
           if ((ANALYTICS_RC != 0 || SIM_RC != 0)); then
             echo "ERROR: analytics rc=${ANALYTICS_RC}, simulation rc=${SIM_RC}" >&2
             exit 1

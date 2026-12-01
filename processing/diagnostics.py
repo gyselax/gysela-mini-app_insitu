@@ -80,9 +80,12 @@ timers = {"diagnostics": 0.0, "hyperblock": 0.0, "checkpoint": 0.0, "pca": 0.0}
 _TIMERS_LOCK = threading.Lock()
 
 
-def _add_time(name, t0):
+def _add_time(name, t0, iteration):
+    t1 = time.time()
     with _TIMERS_LOCK:
-        timers[name] += time.time() - t0
+        timers[name] += t1 - t0
+        # One line per call, for the Gantt of the callbacks
+        print(f"[gantt] {name} iter={iteration} start={t0:.6f} end={t1:.6f}", flush=True)
 
 
 def _write_netcdf(dataset, path):
@@ -108,7 +111,7 @@ def _acknowledge_when_written(iteration, writes, t0):
         print(f"Checkpoint of iter {iteration} failed:", flush=True)
         traceback.print_exc()
     deisa.set(CHECKPOINT_WRITE_DONE, 1, iteration)
-    _add_time("checkpoint", t0)
+    _add_time("checkpoint", t0, iteration)
 
 
 if DEISA_VERSION == "ray":
@@ -153,7 +156,7 @@ def compute_fluid_moments(fdistribu, deltat, MeshX, MeshY, MeshVx, MeshVy):
         attrs={"iter": iteration, "time": iteration * float(deltat[-1][0])},
     )
     _write_netcdf(dataset, FLUID_MOMENTS_DIR / f"fluid_moments_iter{iteration:05d}.h5")
-    _add_time("diagnostics", t0)
+    _add_time("diagnostics", t0, iteration)
 
 
 @deisa.register(Window("fdistribu_hyperblock", FD_POINTS), "fdistribu", "deltat",
@@ -188,7 +191,7 @@ def write_hyperblock_derivative(fdistribu_hyperblock, fdistribu, deltat, MeshX, 
         },
     )
     _write_netcdf(dataset, HYPERBLOCK_DIR / f"dfdistribu_dt_iter{target:05d}.h5")
-    _add_time("hyperblock", t0)
+    _add_time("hyperblock", t0, iters[-1])
 
 
 @deisa.register("fdistribu", "checkpoint_trigger", "deltat", "MeshX", "MeshY", "MeshVx", "MeshVy",
@@ -212,7 +215,7 @@ def write_checkpoint(fdistribu, checkpoint_trigger, deltat, MeshX, MeshY, MeshVx
         traceback.print_exc()
     finally:
         deisa.set(CHECKPOINT_WRITE_DONE, 1, iteration)
-        _add_time("checkpoint", t0)
+        _add_time("checkpoint", t0, iteration)
 
 
 def checkpoint_writes(fdistribu, deltat, MeshX, MeshY, MeshVx, MeshVy):
@@ -250,7 +253,7 @@ def start_checkpoint_ray(fdistribu, deltat, MeshX, MeshY, MeshVx, MeshVy):
         print(f"Checkpoint of iter {iteration} failed:", flush=True)
         traceback.print_exc()
         deisa.set(CHECKPOINT_WRITE_DONE, 1, iteration)
-        _add_time("checkpoint", t0)
+        _add_time("checkpoint", t0, iteration)
         return
     checkpoint_thread = threading.Thread(target=_acknowledge_when_written, args=(iteration, writes, t0), daemon=True)
     checkpoint_thread.start()
@@ -274,7 +277,7 @@ def mergeable_pca(fdistribu_pca):
     print(f"[pca] t={iteration} shape={x.shape} start={t_start:.6f} end={t_end:.6f} "
           f"duration={t_end - t_start:.3f}s explained_ratio={pca.explained_variance_ratio_.round(4).tolist()}",
           flush=True)
-    _add_time("pca", t_start)
+    _add_time("pca", t_start, iteration)
 
 
 # MemorySampler needs a Dask distributed client, which deisa-ray does not have
