@@ -2,6 +2,8 @@
 
 - Every Output.nbiter_diag iterations:
   - fluid moments of fdistribu (n, ux, uy, T), written to fluid_moments/fluid_moments_iter<iter>.h5;
+  - fifth-order time derivative of the fluid moments, wherever its stencil is available,
+    written to fluid_moments_dt/dfluid_moments_dt_iter<iter>.h5;
   - fifth-order time derivative of the fdistribu hyperblock, wherever its stencil is
     available, written to hyperblock_dfdt/dfdistribu_dt_iter<iter>.h5.
 - Whenever the previous checkpoint has been written: checkpoint of fdistribu, written to
@@ -23,6 +25,7 @@ Reports on the analytics, written in the working directory:
   Ray worker, and ray-timeline.json, the Ray timeline (open it in https://ui.perfetto.dev).
 """
 
+import collections
 import contextlib
 import csv
 import os
@@ -68,15 +71,16 @@ ANALYTICS_DONE = "analytics_done"
 
 # Absolute paths, as the Dask workers write into these files too
 FLUID_MOMENTS_DIR = Path("fluid_moments").resolve()
+FLUID_MOMENTS_DT_DIR = Path("fluid_moments_dt").resolve()
 HYPERBLOCK_DIR = Path("hyperblock_dfdt").resolve()
 CHECKPOINT_DIR = Path("checkpoint").resolve()
 RAY_TASKS_DIR = Path("ray_tasks").resolve()
 DASK_REPORT = "dask-report.html"
 RAY_TIMELINE = "ray-timeline.json"
-for directory in (FLUID_MOMENTS_DIR, HYPERBLOCK_DIR, CHECKPOINT_DIR):
+for directory in (FLUID_MOMENTS_DIR, FLUID_MOMENTS_DT_DIR, HYPERBLOCK_DIR, CHECKPOINT_DIR):
     directory.mkdir(parents=True, exist_ok=True)
 
-timers = {"diagnostics": 0.0, "hyperblock": 0.0, "checkpoint": 0.0, "pca": 0.0}
+timers = {"diagnostics": 0.0, "moments_dt": 0.0, "hyperblock": 0.0, "checkpoint": 0.0, "pca": 0.0}
 _TIMERS_LOCK = threading.Lock()
 
 
@@ -93,6 +97,75 @@ def _write_netcdf(dataset, path):
     if DEISA_VERSION == "ray":
         dataset = dataset.compute()
     dataset.to_netcdf(path, engine="h5netcdf")
+
+
+class SlidingWindow:
+    """Thread-safe window over the outputs of the last diagnostic steps.
+
+    Callbacks may finish out of order, so each one calls expect() when it starts, to record
+    the order of the steps, then push() with its output. push() returns the groups of `size`
+    consecutive steps whose outputs are now all available. Each group is returned once.
+
+    Attributes:
+        _size: number of consecutive steps in a group.
+        _keep: maximum number of steps remembered, the oldest being dropped first.
+        _steps: expected steps, in order.
+        _values: output of each step, by step.
+        _done: target steps of the groups already returned.
+        _lock: protects the window against concurrent callbacks.
+    """
+
+    def __init__(self, size=FD_POINTS, keep=2 * FD_POINTS):
+        self._size = size
+        self._keep = keep
+        self._steps = collections.deque()  # expected steps, in order
+        self._values = {}
+        self._done = set()
+        self._lock = threading.Lock()
+
+    def expect(self, iteration):
+        with self._lock:
+            self._steps.append(iteration)
+            while len(self._steps) > self._keep:
+                self._values.pop(self._steps.popleft(), None)
+
+    def push(self, iteration, value):
+        with self._lock:
+            if iteration not in self._steps:
+                return []
+            self._values[iteration] = value
+            steps = list(self._steps)
+            ready = []
+            for first in range(len(steps) - self._size + 1):
+                # stencil holds the 6 iter numbers of the position being tried
+                stencil = steps[first:first + self._size]
+                target = stencil[FD_TARGET_INDEX]
+                if target in self._done or any(it not in self._values for it in stencil):
+                    continue
+                self._done.add(target)
+                ready.append([(it, self._values[it]) for it in stencil])
+            return ready
+
+
+moments_window = SlidingWindow()
+
+
+def write_moments_derivative(stencil):
+    """Fifth-order time derivative of the fluid moments at the target step of the stencil.
+
+    Args:
+        stencil: list of the 6 (step, moments) pairs, in step order; the target is the 4th.
+    """
+    iters = [it for it, _ in stencil]
+    steps = [moments for _, moments in stencil]
+    target = steps[FD_TARGET_INDEX]
+    weights = derivative_weights([moments.attrs["time"] for moments in steps], target.attrs["time"])
+    dataset = xr.Dataset(
+        {f"d{name}_dt": sum(w * moments[name].variable for w, moments in zip(weights, steps)) for name in target.data_vars},
+        coords=target.coords,
+        attrs={**target.attrs, "derivative_iters": iters, "derivative_order": FD_POINTS - 1},
+    )
+    _write_netcdf(dataset, FLUID_MOMENTS_DT_DIR / f"dfluid_moments_dt_iter{iters[FD_TARGET_INDEX]:05d}.h5")
 
 
 # Thread acknowledging the last checkpoint started under deisa-ray
@@ -146,17 +219,27 @@ deisa = Deisa()
 
 @deisa.register("fdistribu", "deltat", "MeshX", "MeshY", "MeshVx", "MeshVy", **REGISTER_OPTIONS)
 def compute_fluid_moments(fdistribu, deltat, MeshX, MeshY, MeshVx, MeshVy):
-    """Fluid moments of fdistribu at this diagnostic step."""
+    """Fluid moments of fdistribu at this diagnostic step, and their time derivative.
+
+    The window keeps the moments as numpy arrays.
+    """
     t0 = time.time()
     iteration = int(fdistribu[-1].t)
+    moments_window.expect(iteration)
     moments = fluid_moments(fdistribu[-1], MeshVx[-1], MeshVy[-1])
     dataset = xr.Dataset(
         {name: (("species", "x", "y"), field) for name, field in moments.items()},
         coords={"species": range(fdistribu[-1].shape[0]), "x": MeshX[-1], "y": MeshY[-1]},
         attrs={"iter": iteration, "time": iteration * float(deltat[-1][0])},
-    )
+    ).compute()
     _write_netcdf(dataset, FLUID_MOMENTS_DIR / f"fluid_moments_iter{iteration:05d}.h5")
     _add_time("diagnostics", t0, iteration)
+
+    # stencil holds the 6 steps and their moments
+    for stencil in moments_window.push(iteration, dataset):
+        t0 = time.time()
+        write_moments_derivative(stencil)
+        _add_time("moments_dt", t0, iteration)
 
 
 @deisa.register(Window("fdistribu_hyperblock", FD_POINTS), "fdistribu", "deltat",
@@ -313,6 +396,7 @@ with contextlib.ExitStack() as sampling:
 
     print("Time analytics:", time.time() - t0, flush=True)
     print("Time diagnostics:", timers["diagnostics"], flush=True)
+    print("Time moments derivative:", timers["moments_dt"], flush=True)
     print("Time hyperblock:", timers["hyperblock"], flush=True)
     print("Time checkpoint:", timers["checkpoint"], flush=True)
     print("Time pca:", timers["pca"], flush=True)
