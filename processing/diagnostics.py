@@ -15,8 +15,8 @@ What the simulation shares and when is set in simulations/deisa_bench/params/pdi
 
 DEISA_VERSION=dask (default) or ray selects the deisa backend; the simulation must use the
 same one. deisa-dask runs each callback in its own thread, deisa-ray runs them one after the
-other, so with deisa-ray the checkpoint callback only starts the writes and a background
-thread acknowledges them once they have finished.
+other, so with deisa-ray the checkpoint and PCA callbacks only start their tasks and a
+background thread acknowledges or adopts the results once they have finished.
 
 Reports on the analytics, written in the working directory:
 - deisa-dask: dask-report.html, the Dask performance report (task stream, worker profiles,
@@ -344,9 +344,69 @@ def start_checkpoint_ray(fdistribu, deltat, MeshX, MeshY, MeshVx, MeshVy):
     checkpoint_thread.start()
 
 
+def _finish_pca_ray(pca, refs, iteration, shape, t_start):
+    """Wait for the merge tree submitted by start_pca_ray, adopt it, and log its result.
+
+    A failed PCA is reported too, and still counts in the timers, so that a failure is
+    visible in the Gantt lines instead of silently disappearing.
+    """
+    try:
+        summary = ray.get(refs)[0]
+        # Install the merged summary the same way fit() does, now that it is materialized
+        pca._adopt_summary(summary, int(summary.mean.shape[0]))
+        t_end = time.time()
+        print(f"[pca] t={iteration} shape={shape} start={t_start:.6f} end={t_end:.6f} "
+              f"duration={t_end - t_start:.3f}s explained_ratio={pca.explained_variance_ratio_.round(4).tolist()}",
+              flush=True)
+    except Exception:
+        print(f"PCA of iter {iteration} failed:", flush=True)
+        traceback.print_exc()
+    finally:
+        _add_time("pca", t_start, iteration)
+
+
+def start_pca_ray(fdistribu_pca):
+    """Submit the merge tree of the PCA and a thread waiting for it, then return without waiting.
+
+    Mirrors start_checkpoint_ray: with ray_persist, Ray's dask scheduler returns as soon as the
+    tasks are submitted, with the references of their results. The graph is not optimized, for
+    the same reason as the checkpoint: fusing a chunk into its task hides its reference from Ray,
+    which then cannot run the task where the chunk is.
+    """
+    x = fdistribu_pca[-1]
+    iteration = int(x.t)
+    shape = x.shape
+    t_start = time.time()
+    # Features along x and y, which is never split across ranks. x and y are moved to the last axes
+    # because MergeablePCA only orders the axes correctly when the feature axes are already last.
+    # Using a rechunk to use 128MiB chunks for simu_index=1 ( (x, y).shape = (512, 512) )
+    pca = MergeablePCA(n_components=3, feature_axes=(3, 4), local_rank=8)
+    try:
+        delayed_pca = pca._fit_dask_delayed(x.transpose(0, 3, 4, 1, 2).rechunk({1: 1, 2: 64}))
+        (persisted,) = dask.persist(delayed_pca, ray_persist=True, optimize_graph=False)
+        graph = persisted.__dask_graph__()
+        # Graph values are the result references, possibly wrapped in a DataNode
+        refs = [getattr(graph[key], "value", graph[key]) for key in dask.core.flatten(persisted.__dask_keys__())]
+    except Exception:
+        print(f"PCA of iter {iteration} failed:", flush=True)
+        traceback.print_exc()
+        _add_time("pca", t_start, iteration)
+        return
+    thread = threading.Thread(target=_finish_pca_ray, args=(pca, refs, iteration, shape, t_start), daemon=True)
+    thread.start()
+
+
 @deisa.register("fdistribu_pca", **REGISTER_OPTIONS)
 def mergeable_pca(fdistribu_pca):
-    """Mergeable PCA of the vx slab of fdistribu, every Output.nbiter_pca iterations."""
+    """Mergeable PCA of the vx slab of fdistribu, every Output.nbiter_pca iterations.
+
+    With deisa-ray, the merge tree is submitted and a thread adopts the result later, so the
+    callback returns before the PCA has finished.
+    """
+    if DEISA_VERSION == "ray":
+        start_pca_ray(fdistribu_pca)
+        return
+
     x = fdistribu_pca[-1]
     iteration = int(x.t)
 
