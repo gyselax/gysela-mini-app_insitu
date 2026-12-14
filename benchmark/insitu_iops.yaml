@@ -28,13 +28,26 @@ vars:
       mode: list
       values: [1]
 
-  deisa_version:
+  # One sweep value per run: Dask, Ray, and Ray + partitioning (distributed
+  # scheduling on). deisa_version and distributed_scheduling are derived so
+  # every existing "deisa_version == ..." branch below keeps working unchanged.
+  deisa_mode:
     type: str
     sweep:
       mode: list
-      values: ["dask", "ray"]
+      values: ["dask", "ray-0", "ray-1"]
+      # values: ["ray-1"]
     when: "diag_mode == 1"
     default: "none"
+
+  deisa_version:
+    type: str
+    expr: >-
+      {% if deisa_mode == "dask" %}dask{% elif deisa_mode == "none" %}none{% else %}ray{% endif %}
+
+  distributed_scheduling:
+    type: int
+    expr: "1 if deisa_mode == 'ray-1' else 0"
 
   pdi_yaml:
     type: str
@@ -47,18 +60,21 @@ vars:
       mode: list
       values: [1]
 
+  # index 1 -> 256 ranks = 32 nodes x 8 ranks/node (32-node runs).
   mpi_ranks:
     type: int
-    expr: "{{[8, 16, 16, 32, 64, 128, 256, 512, 1024][simu_index]}}"
+    expr: "{{[16, 256, 16, 32, 64, 128, 256, 512, 1024][simu_index]}}"
       #expr: "{{[8, 8, 16, 32, 64, 128, 256, 512, 1024][simu_index]}}"
 
+  # simu_index 1 -> 1024 x 1024 spatial grid, i.e. 4 GiB of fdistrib per node
+  # at 32 nodes (1024*1024*128*128*8 / 32 / 1024**3 = 4 GiB).
   x_ncells:
     type: int
-    expr: "{{[48, 512, 512, 1024, 1024, 2048, 2048, 4096, 4096][simu_index]}}"
+    expr: "{{[48, 1024, 512, 1024, 1024, 2048, 2048, 4096, 4096][simu_index]}}"
 
   y_ncells:
     type: int
-    expr: "{{[48, 512, 1024, 1024, 2048, 2048, 4096, 4096, 8192][simu_index]}}"
+    expr: "{{[48, 1024, 1024, 1024, 2048, 2048, 4096, 4096, 8192][simu_index]}}"
 
   vx_ncells:
     type: int
@@ -117,19 +133,19 @@ vars:
     type: int
     sweep:
       mode: list
-      values: [50]
+      values: [100]
 
   nbiter_diag:
     type: int
     sweep:
       mode: list
-      values: [5]
+      values: [2]
 
   nbiter_pca:
     type: int
     sweep:
       mode: list
-      values: [20]
+      values: [33]
 
 command:
   template: "dask worker"
@@ -190,6 +206,10 @@ scripts:
           type: float
         - name: time_analytics
           type: float
+        - name: time_to_first_data
+          type: float
+        - name: time_analytics_after_first_data
+          type: float
         - name: time_hyperblock
           type: float
         - name: time_checkpoint
@@ -221,6 +241,8 @@ scripts:
             time_bridge_init = None
             time_full_simulation = None
             time_analytics = None
+            time_to_first_data = None
+            time_analytics_after_first_data = None
             time_hyperblock = None
             time_checkpoint = None
             time_diagnostics = None
@@ -237,6 +259,10 @@ scripts:
                 time_full_simulation = float(line.split("Time full simulation:")[1].strip().rstrip('s'))
               elif "Time analytics:" in line:
                 time_analytics = float(line.split("Time analytics:")[1].strip().rstrip('s'))
+              elif "Time to first data:" in line:
+                time_to_first_data = float(line.split("Time to first data:")[1].strip().rstrip('s'))
+              elif "Time analytics after first data:" in line:
+                time_analytics_after_first_data = float(line.split("Time analytics after first data:")[1].strip().rstrip('s'))
               elif "Time hyperblock:" in line:
                 time_hyperblock = float(line.split("Time hyperblock:")[1].strip().rstrip('s'))
               elif "Time checkpoint:" in line:
@@ -254,6 +280,8 @@ scripts:
               "time_bridge_init": time_bridge_init,
               "time_full_simulation": time_full_simulation,
               "time_analytics": time_analytics,
+              "time_to_first_data": time_to_first_data,
+              "time_analytics_after_first_data": time_analytics_after_first_data,
               "time_hyperblock": time_hyperblock,
               "time_checkpoint": time_checkpoint,
               "time_diagnostics": time_diagnostics,
@@ -282,8 +310,7 @@ machines:
           {% if workers_per_node > 0 %}{{ (threads_per_node * 3 // 4) // ranks_per_node }}{% else %}{{ threads_per_node // ranks_per_node }}{% endif %}
       workers_per_node:
         type: int
-        expr: >-
-          {% if deisa_version == 'dask' %}8{% else %}0{% endif %}
+        expr: "8 if deisa_version == 'dask' else 0"
       node_memory_gib:
         type: int
         expr: "768"
@@ -433,10 +460,10 @@ machines:
       threads_per_rank:
         type: int
         expr: "{{ threads_per_node // ranks_per_node }}"
+      # deisa-dask runs one single worker process per node.
       workers_per_node:
         type: int
-        expr: >-
-          {% if deisa_version == 'dask' %}{{ ranks_per_node }}{% else %}0{% endif %}
+        expr: "1 if deisa_version == 'dask' else 0"
       threads_per_worker:
         type: int
         expr: "{{ threads_per_rank // 2 - 1 }}"               # 8 cores - 1 sim core = 7
@@ -452,8 +479,8 @@ machines:
           {% if workers_per_node > 0 %}{{ (dask_memory_budget_gib / workers_per_node) | int }}{% else %}0{% endif %}
       dask_sched_worker_memory_gib:
         type: int
-        expr: >-
-          {% if workers_per_node > 2 %}{{ (dask_memory_budget_gib / (workers_per_node - 2)) | int }}{% else %}0{% endif %}
+        # With one worker per node the scheduler-node worker owns the whole budget.
+        expr: "{{ dask_worker_memory_gib }}"
     scripts:
       - name: "gys_compress_IOPS_benchmark"
         inputs:
@@ -475,7 +502,7 @@ machines:
           #SBATCH --job-name=gys_deisa_bench
           #SBATCH --output={{ execution_dir }}/slurm-%j.log
           #SBATCH --nodes={{ nodes  }}
-          #SBATCH --time=00:15:00
+          #SBATCH --time=00:30:00
           #SBATCH --gpus-per-node=8
           #SBATCH --constraint="MI250"
           #SBATCH --account=gen2224
@@ -635,6 +662,35 @@ machines:
           ANALYTICS_CPUS=$((RAY_ANALYTICS_CPUS - RAY_CPUS))
           RAY_PORT=6379
 
+          # Ray spills its object store to disk when it runs out of object-store
+          # memory. By default this goes under RAY_TMPDIR (/tmp/ray), which is the
+          # node-local disk and fills up with large in-situ windows (the raylet
+          # then fails with "No space left on device"). Redirect only the spill to
+          # the shared scratch; the session dir (sockets + logs) stays on the
+          # local /tmp, since Ray needs a local filesystem for its Unix sockets.
+          # FileSystemStorage writes to <dir>/ray_spilled_objects_<node_id>, so all
+          # nodes can share the same path without colliding.
+          RAY_SPILL_DIR=${RAY_SPILL_DIR:-${EXECUTION_DIR}/ray_spill/${SLURM_JOB_ID}}
+          mkdir -p "${RAY_SPILL_DIR}"
+
+          # Ray's default object-store memory is 30% of the node RAM. Use 70% of
+          # the node RAM instead, to reduce object spilling. Ray refuses an object
+          # store larger than /dev/shm, so cap it at 95% of the available shared
+          # memory (but never below the 30% default).
+          RAY_OBJECT_STORE_BYTES=$(( {{ node_memory_gib }} * 1024 * 1024 * 1024 * 70 / 100 ))
+          RAY_OBJECT_STORE_DEFAULT=$(( {{ node_memory_gib }} * 1024 * 1024 * 1024 * 30 / 100 ))
+          SHM_AVAIL_BYTES=$(df -B1 --output=avail /dev/shm 2>/dev/null | awk 'NR==2 {print $1}')
+          if [[ -n "${SHM_AVAIL_BYTES}" ]]; then
+            RAY_OBJECT_STORE_CAP=$(( SHM_AVAIL_BYTES * 95 / 100 ))
+            if (( RAY_OBJECT_STORE_BYTES > RAY_OBJECT_STORE_CAP )); then
+              if (( RAY_OBJECT_STORE_CAP > RAY_OBJECT_STORE_DEFAULT )); then
+                RAY_OBJECT_STORE_BYTES=${RAY_OBJECT_STORE_CAP}
+              else
+                RAY_OBJECT_STORE_BYTES=${RAY_OBJECT_STORE_DEFAULT}
+              fi
+            fi
+          fi
+
           if ((RAY_CPUS < 0 || RAY_CPUS > RAY_ANALYTICS_CPUS)); then
             echo "ERROR: RAY_CPUS must be in [0, ${RAY_ANALYTICS_CPUS}] (got ${RAY_CPUS})" >&2
             exit 1
@@ -781,11 +837,11 @@ machines:
  
           export DEISA_DASK_SCHEDULER_ADDRESS=$(jq -r '.["address"]' {{ schefile }})
 
-          echo "Launching 6 Dask worker(s) on: ${SCHEDULER_NODE}"
+          echo "Launching 1 Dask worker on: ${SCHEDULER_NODE}"
           srun -N 1 -n 1 -c 128 \
             -w "${SCHEDULER_NODE}" --overlap --cpu-bind=none --mpi=none --export=ALL \
             numactl --localalloc --physcpubind="${DASK_SCHED_WORKER_CPU_SET}" \
-            dask worker --nworkers 6 --nthreads 7 \
+            dask worker --nworkers 1 --nthreads "${DASK_SCHED_WORKER_CPUS}" \
               --interface hsn0 --memory-limit {{ dask_sched_worker_memory_gib }}GiB \
               --local-directory /tmp --scheduler-file={{ schefile }} \
             >"${LOG_DIR}/dask-sched-worker.log" 2>&1 &
@@ -805,14 +861,19 @@ machines:
                   set -eu
                   unset ROCR_VISIBLE_DEVICES
                   export HIP_VISIBLE_DEVICES=''
+                  # Drop stale Ray sessions left on this node by previous jobs.
+                  rm -rf /tmp/ray
                   echo '[Ray HEAD] hostname:' \$(hostname)
                   echo '[Ray HEAD] CPU set : ${RAY_CPU_SET}'
+                  echo '[Ray HEAD] spill dir: ${RAY_SPILL_DIR}'
                   numactl --physcpubind='${RAY_CPU_SET}' \
                       ray start \
                           --head \
                           --node-ip-address='${HEAD_IP}' \
                           --port=${RAY_PORT} \
                           --num-cpus=${RAY_CPUS} \
+                          --object-store-memory=${RAY_OBJECT_STORE_BYTES} \
+                          --object-spilling-directory='${RAY_SPILL_DIR}' \
                           --disable-usage-stats \
                           --block
               " >"${LOG_DIR}/ray-head.log" 2>&1 &
@@ -829,25 +890,6 @@ machines:
           done
           echo " ready"
 
-          # deisa-ray locates the head node through the Ray dashboard state API
-          # (http://127.0.0.1:8265), so make sure the dashboard is reachable.
-          echo -n "Waiting for Ray dashboard "
-          dashboard_up=0
-          for _ in $(seq 1 30); do
-            if (exec 3<>/dev/tcp/"${HEAD_IP}"/8265) 2>/dev/null; then
-              exec 3<&- 3>&-
-              dashboard_up=1
-              break
-            fi
-            echo -n "."
-            sleep 2
-          done
-          if ((dashboard_up)); then
-            echo " up (${HEAD_IP}:8265)"
-          else
-            echo " NOT reachable on ${HEAD_IP}:8265"
-            echo "WARNING: deisa-ray needs the Ray dashboard; check ray-head.log and the ray[default] deps." >&2
-          fi
           {% endif %}
 
           {% if deisa_version == "dask" %}
@@ -855,17 +897,17 @@ machines:
           # Dask workers on all other nodes
           # -----------------------------------------------------------------------------
           if ((NNODES > 1)); then
-            echo "Launching ${NNODES} Dask worker(s) on: ${WORKER_NODELIST}"
+            echo "Launching $((NNODES - 1)) Dask worker(s) on: ${WORKER_NODELIST}"
             srun -N $((NNODES - 1)) -n $((NNODES - 1)) -c 128 \
               -w "${WORKER_NODELIST}" --overlap --cpu-bind=none --mpi=none --export=ALL \
               numactl --localalloc --physcpubind="${DASK_CPU_SET}" \
-              dask worker --nworkers 8 --nthreads 7 \
+              dask worker --nworkers 1 --nthreads "${DASK_CPUS}" \
                 --interface hsn0 --memory-limit {{ dask_worker_memory_gib }}GiB \
                 --local-directory /tmp --scheduler-file={{ schefile }} \
               >"${LOG_DIR}/dask-worker.log" 2>&1 &
             WORKER_PID=$!
           fi
-          NWORKERS_TOTAL=$(( (NNODES - 1) * 8 + 6 ))
+          NWORKERS_TOTAL=$(( NNODES ))
           echo -n "Waiting for ${NWORKERS_TOTAL} Dask workers "
           joined=0
           for _ in $(seq 1 60); do
@@ -887,13 +929,18 @@ machines:
                       set -eu
                       unset ROCR_VISIBLE_DEVICES
                       export HIP_VISIBLE_DEVICES=''
+                      # Drop stale Ray sessions left on this node by previous jobs.
+                      rm -rf /tmp/ray
                       node_ip=\$(ip -o -4 addr show hsn0 | awk '{print \$4}' | cut -d/ -f1)
                       echo '[Ray WORKER] hostname: '\$(hostname)' ip:' \$node_ip
+                      echo '[Ray WORKER] spill dir: ${RAY_SPILL_DIR}'
                       numactl --physcpubind='${RAY_WORKER_CPU_SET}' \
                           ray start \
                               --address='${HEAD_IP}:${RAY_PORT}' \
                               --node-ip-address=\$node_ip \
                               --num-cpus=${RAY_WORKER_CPUS} \
+                              --object-store-memory=${RAY_OBJECT_STORE_BYTES} \
+                              --object-spilling-directory='${RAY_SPILL_DIR}' \
                               --disable-usage-stats \
                               --block
                   " >"${LOG_DIR}/ray-worker.log" 2>&1 &
@@ -940,6 +987,8 @@ machines:
                 -w "${WORKER_NODELIST}" --overlap --cpu-bind=none \
                 bash -c 'ray stop --force' >/dev/null 2>&1 || true
             fi
+            # Remove this job's spill directory from the shared scratch.
+            rm -rf "${RAY_SPILL_DIR}" 2>/dev/null || true
             # Safety net: if the bootstrap log was recreated in the submit dir, move it.
             if [[ -f "${SLURM_BOOT_LOG}" ]]; then
               mv -f "${SLURM_BOOT_LOG}" "${LOG_DIR}/slurm.log" 2>/dev/null || true
@@ -973,13 +1022,43 @@ machines:
           # -----------------------------------------------------------------------------
           # Analytics (on the head anode; pinned to its reserved CPUs)
           # -----------------------------------------------------------------------------
-          # Enable deisa-ray's experimental distributed (Dask-on-Ray) scheduling. It
-          # is read by Deisa.__init__ (window_handler); set inline so it is scoped to
-          # the analytics process and not inherited by the simulation step. The
+          # Select deisa-ray's experimental distributed (Dask-on-Ray) scheduling:
+          # distributed_scheduling is 0 or 1 depending on the deisa_mode sweep value.
+          # It is read by Deisa.__init__ (window_handler); set inline so it is scoped
+          # to the analytics process and not inherited by the simulation step. The
           # wrapper echoes the value into analytics.log so the effective environment
           # of the analytics process is verifiable at runtime.
+
+          # -----------------------------------------------------------------------------
+          # Warm up the Ray worker pool before analytics submits its first Dask graph
+          # -----------------------------------------------------------------------------
+          # `ray start --num-cpus` only advertises resources: Ray starts worker
+          # processes lazily on the first task. Submit one brief task per advertised
+          # CPU now so the pool is already running when analytics connects. The
+          # workers then stay idle in Ray's pool for the first analytics graph.
+          echo "Warming up Ray workers..."
+          RAY_WARMUP_ADDRESS="${HEAD_IP}:${RAY_PORT}" python3 - <<'PY'
+          import os
+          import time
+
+          import ray
+
+          ray.init(address=os.environ["RAY_WARMUP_ADDRESS"])
+
+          @ray.remote(num_cpus=1)
+          def _warm_up(delay):
+              time.sleep(delay)
+
+          count = int(ray.available_resources().get("CPU", 0))
+          if count > 0:
+              t0 = time.time()
+              ray.get([_warm_up.remote(1.0) for _ in range(count)])
+              print(f"[ray] warmed up {count} workers in {time.time() - t0:.2f}s", flush=True)
+          ray.shutdown()
+          PY
+
           echo "Launching analytics: ${ANALYTICS_SCRIPT}"
-          DEISA_DISTRIBUTED_SCHEDULING=0 \
+          DEISA_DISTRIBUTED_SCHEDULING={{ distributed_scheduling }} \
             bash -c 'echo "[analytics] DEISA_DISTRIBUTED_SCHEDULING=${DEISA_DISTRIBUTED_SCHEDULING}"; exec numactl --physcpubind="$1" python3 "$2"' \
             _ "${ANALYTICS_CPU_SET}" "${ANALYTICS_SCRIPT}" \
             >"${LOG_DIR}/analytics.log" 2>&1 &
