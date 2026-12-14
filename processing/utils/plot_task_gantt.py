@@ -39,6 +39,9 @@ MIN_WIDTH = 0.0015
 
 HASH_RE = re.compile(r"-[0-9a-f]{32}$")
 
+# Tasks submitted only to pre-start the Ray worker pool are not analytics work
+WARMUP_RE = re.compile(r"warm[-_]?up", re.IGNORECASE)
+
 
 def kind(name):
     for label, color, pattern in KINDS:
@@ -103,6 +106,8 @@ def read_ray(job):
             continue
         start = event["ts"] / 1e6
         name = task_name(category.removeprefix("task::").removeprefix("dask:"))
+        if WARMUP_RE.search(name):
+            continue
         tasks.append((f"{event['pid']} {event['tid']}", name, start, start + event["dur"] / 1e6))
     return tasks
 
