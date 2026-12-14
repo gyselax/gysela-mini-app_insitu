@@ -14,9 +14,8 @@
 What the simulation shares and when is set in simulations/deisa_bench/params/pdi_out_diags.yaml.
 
 DEISA_VERSION=dask (default) or ray selects the deisa backend; the simulation must use the
-same one. deisa-dask runs each callback in its own thread, deisa-ray runs them one after the
-other, so with deisa-ray the checkpoint and PCA callbacks only start their tasks and a
-background thread acknowledges or adopts the results once they have finished.
+same one. Both backends run callbacks asynchronously, so the callbacks below are plain
+blocking functions: a slow checkpoint or PCA does not stall the other callbacks.
 
 Reports on the analytics, written in the working directory:
 - deisa-dask: dask-report.html, the Dask performance report (task stream, worker profiles,
@@ -35,7 +34,6 @@ import time
 import traceback
 from pathlib import Path
 
-import dask
 import dask.array as da
 import matplotlib.pyplot as plt
 import pandas as pd
@@ -84,12 +82,17 @@ for directory in (FLUID_MOMENTS_DIR, FLUID_MOMENTS_DT_DIR, HYPERBLOCK_DIR, CHECK
 
 timers = {"diagnostics": 0.0, "moments_dt": 0.0, "hyperblock": 0.0, "checkpoint": 0.0, "pca": 0.0}
 _TIMERS_LOCK = threading.Lock()
+# Earliest start of any callback: a backend-neutral proxy for "the first data arrived"
+first_callback_start = None
 
 
 def _add_time(name, t0, iteration):
+    global first_callback_start
     t1 = time.time()
     with _TIMERS_LOCK:
         timers[name] += t1 - t0
+        if first_callback_start is None or t0 < first_callback_start:
+            first_callback_start = t0
         # One line per call, for the Gantt of the callbacks
         print(f"[gantt] {name} iter={iteration} start={t0:.6f} end={t1:.6f}", flush=True)
 
@@ -168,25 +171,6 @@ def write_moments_derivative(stencil):
         attrs={**target.attrs, "derivative_iters": iters, "derivative_order": FD_POINTS - 1},
     )
     _write_netcdf(dataset, FLUID_MOMENTS_DT_DIR / f"dfluid_moments_dt_iter{iters[FD_TARGET_INDEX]:05d}.h5")
-
-
-# Thread acknowledging the last checkpoint started under deisa-ray
-checkpoint_thread = None
-
-
-def _acknowledge_when_written(iteration, writes, t0):
-    """Wait for the per-chunk writes of a deisa-ray checkpoint, then acknowledge it.
-
-    A failed write is reported and acknowledged too, so that the simulation keeps
-    launching checkpoints.
-    """
-    try:
-        ray.get(writes)
-    except Exception:
-        print(f"Checkpoint of iter {iteration} failed:", flush=True)
-        traceback.print_exc()
-    deisa.set(CHECKPOINT_WRITE_DONE, 1, iteration)
-    _add_time("checkpoint", t0, iteration)
 
 
 if DEISA_VERSION == "ray":
@@ -288,9 +272,6 @@ def write_checkpoint(fdistribu, checkpoint_trigger, deltat, MeshX, MeshY, MeshVx
     as soon as the previous checkpoint has been written. The acknowledgement is sent
     even if the write fails, so that the simulation keeps launching checkpoints.
     """
-    if DEISA_VERSION == "ray":
-        start_checkpoint_ray(fdistribu, deltat, MeshX, MeshY, MeshVx, MeshVy)
-        return
     t0 = time.time()
     iteration = int(fdistribu[-1].t)
     try:
@@ -317,96 +298,9 @@ def checkpoint_writes(fdistribu, deltat, MeshX, MeshY, MeshVx, MeshVy):
     )
 
 
-def start_checkpoint_ray(fdistribu, deltat, MeshX, MeshY, MeshVx, MeshVy):
-    """Start the per-chunk writes of the checkpoint, and a thread acknowledging them once
-    they have finished, then return without waiting for them.
-
-    With ray_persist, Ray's dask scheduler returns as soon as the write tasks are submitted,
-    with the references of their results. The graph is not optimized, as fusing a chunk into its
-    write task hides its reference from Ray, which then cannot run the task where the chunk is.
-    """
-    global checkpoint_thread
-    t0 = time.time()
-    iteration = int(fdistribu[-1].t)
-    try:
-        (persisted,) = dask.persist(
-            checkpoint_writes(fdistribu, deltat, MeshX, MeshY, MeshVx, MeshVy), ray_persist=True, optimize_graph=False)
-        graph = persisted.__dask_graph__()
-        # Graph values are the result references, possibly wrapped in a DataNode
-        writes = [getattr(graph[key], "value", graph[key]) for key in dask.core.flatten(persisted.__dask_keys__())]
-    except Exception:
-        print(f"Checkpoint of iter {iteration} failed:", flush=True)
-        traceback.print_exc()
-        deisa.set(CHECKPOINT_WRITE_DONE, 1, iteration)
-        _add_time("checkpoint", t0, iteration)
-        return
-    checkpoint_thread = threading.Thread(target=_acknowledge_when_written, args=(iteration, writes, t0), daemon=True)
-    checkpoint_thread.start()
-
-
-def _finish_pca_ray(pca, refs, iteration, shape, t_start):
-    """Wait for the merge tree submitted by start_pca_ray, adopt it, and log its result.
-
-    A failed PCA is reported too, and still counts in the timers, so that a failure is
-    visible in the Gantt lines instead of silently disappearing.
-    """
-    try:
-        summary = ray.get(refs)[0]
-        # Install the merged summary the same way fit() does, now that it is materialized
-        pca._adopt_summary(summary, int(summary.mean.shape[0]))
-        t_end = time.time()
-        print(f"[pca] t={iteration} shape={shape} start={t_start:.6f} end={t_end:.6f} "
-              f"duration={t_end - t_start:.3f}s explained_ratio={pca.explained_variance_ratio_.round(4).tolist()}",
-              flush=True)
-    except Exception:
-        print(f"PCA of iter {iteration} failed:", flush=True)
-        traceback.print_exc()
-    finally:
-        _add_time("pca", t_start, iteration)
-
-
-def start_pca_ray(fdistribu_pca):
-    """Submit the merge tree of the PCA and a thread waiting for it, then return without waiting.
-
-    Mirrors start_checkpoint_ray: with ray_persist, Ray's dask scheduler returns as soon as the
-    tasks are submitted, with the references of their results. The graph is not optimized, for
-    the same reason as the checkpoint: fusing a chunk into its task hides its reference from Ray,
-    which then cannot run the task where the chunk is.
-    """
-    x = fdistribu_pca[-1]
-    iteration = int(x.t)
-    shape = x.shape
-    t_start = time.time()
-    # Features along x and y, which is never split across ranks. x and y are moved to the last axes
-    # because MergeablePCA only orders the axes correctly when the feature axes are already last.
-    # Using a rechunk to use 128MiB chunks for simu_index=1 ( (x, y).shape = (512, 512) )
-    pca = MergeablePCA(n_components=3, feature_axes=(3, 4), local_rank=8)
-    try:
-        delayed_pca = pca._fit_dask_delayed(x.transpose(0, 3, 4, 1, 2).rechunk({1: 1, 2: 64}))
-        (persisted,) = dask.persist(delayed_pca, ray_persist=True, optimize_graph=False)
-        graph = persisted.__dask_graph__()
-        # Graph values are the result references, possibly wrapped in a DataNode
-        refs = [getattr(graph[key], "value", graph[key]) for key in dask.core.flatten(persisted.__dask_keys__())]
-    except Exception:
-        print(f"PCA of iter {iteration} failed:", flush=True)
-        traceback.print_exc()
-        _add_time("pca", t_start, iteration)
-        return
-    thread = threading.Thread(target=_finish_pca_ray, args=(pca, refs, iteration, shape, t_start), daemon=True)
-    thread.start()
-
-
 @deisa.register("fdistribu_pca", **REGISTER_OPTIONS)
 def mergeable_pca(fdistribu_pca):
-    """Mergeable PCA of the vx slab of fdistribu, every Output.nbiter_pca iterations.
-
-    With deisa-ray, the merge tree is submitted and a thread adopts the result later, so the
-    callback returns before the PCA has finished.
-    """
-    if DEISA_VERSION == "ray":
-        start_pca_ray(fdistribu_pca)
-        return
-
+    """Mergeable PCA of the vx slab of fdistribu, every Output.nbiter_pca iterations."""
     x = fdistribu_pca[-1]
     iteration = int(x.t)
 
@@ -461,14 +355,18 @@ with contextlib.ExitStack() as sampling:
 
     try:
         deisa.execute_callbacks()
-        if checkpoint_thread is not None:
-            checkpoint_thread.join()
     finally:
         # The simulation owns the arrays it sends to deisa-ray, so it waits for this before exiting
         if DEISA_VERSION == "ray":
             deisa.set(ANALYTICS_DONE, 1, 0)
 
-    print("Time analytics:", time.time() - t0, flush=True)
+    analytics_end = time.time()
+    print("Time analytics:", analytics_end - t0, flush=True)
+    if first_callback_start is not None:
+        # Backend-fair split: time_analytics includes the idle wait for the simulation's
+        # first timestep, which differs between dask and ray. These two lines separate it.
+        print("Time to first data:", first_callback_start - t0, flush=True)
+        print("Time analytics after first data:", analytics_end - first_callback_start, flush=True)
     print("Time diagnostics:", timers["diagnostics"], flush=True)
     print("Time moments derivative:", timers["moments_dt"], flush=True)
     print("Time hyperblock:", timers["hyperblock"], flush=True)
