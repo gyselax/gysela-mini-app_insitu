@@ -18,6 +18,12 @@ export SPACK_USER_CACHE_PATH="${SPACK_USER_PREFIX}/cache"
 export PYTHONPYCACHEPREFIX=$ALL_CCFRSCRATCH/pycache
 
 module load develop "${SPACK_USER_VERSION}"
+
+# Pin the ROCm used to build the +rocm Spack packages (ginkgo, kokkos).
+# gys_deisa_bench links against libamdhip64.so.7, which only exists in
+# /opt/AMD/rocm-7.2.4; the site default module (rocm/6.4.3) does not provide it.
+module load rocm/7.2.4
+
 which spack
 spack debug report
 
