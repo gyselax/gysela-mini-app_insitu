@@ -14,7 +14,7 @@ dependencies = [
     "matplotlib",
     "scikit-learn",
     "PyYAML",
-    "xarray",
+    "xarray[io,parallel]",
     "dask",
     "h5netcdf",
     "netcdf4",
