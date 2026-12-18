@@ -20,7 +20,7 @@ ANALYTICS_ARG=${5:-}
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BASE_DIR="$(cd $SCRIPT_DIR/../.. && pwd)"
 
-# Pick the toolchain environment of the current site (Adastra genoa, otherwise Persee xeon).
+# Spack environment of the current site (Adastra genoa, otherwise Persee xeon).
 if [ -n "$(command -v scontrol)" ] && scontrol show config 2>/dev/null | grep -qi adastra; then
     SITE="adastra"
     ARCH="genoa"
@@ -28,18 +28,7 @@ else
     SITE="persee"
     ARCH="xeon"
 fi
-
-TOOLCHAIN_ENV="${BASE_DIR}/toolchains/${SITE}/${ARCH}/environment.sh"
-if [ -f "${TOOLCHAIN_ENV}" ]; then
-    . "${TOOLCHAIN_ENV}"
-fi
-
-# Sourcing the toolchain environment may have reset our markers — restore them.
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BASE_DIR="$(cd $SCRIPT_DIR/../.. && pwd)"
-
-# The spack view that holds the PDI + deisa Python runtime.
-export PYTHONPATH=/data/gyselarunner/gysela-io-env-deisa/.spack-env/view/lib/python3.13/site-packages:${PYTHONPATH:-}
+. "${BASE_DIR}/spack-stack/activate.sh" --platform "${SITE}" --arch "${ARCH}" --project mini-app-insitu || exit 1
 
 # Make the `processing` python package (repo root) importable.
 export PYTHONPATH="${BASE_DIR}:${PYTHONPATH}"

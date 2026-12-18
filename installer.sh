@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# Source the Gyselalib++ toolchain, install Python deps, build, and run tests.
+# Activate the spack-stack environment, install Python deps, build, and run tests.
 #
 # Usage:
-#   ./installer.sh <MACHINE>
+#   ./installer.sh <SITE>/<ARCH>
 #
 # Examples:
 #   ./installer.sh persee/xeon
-#   ./installer.sh h100.jean-zay.spack
+#   ./installer.sh adastra/mi250
+#
+# The environment must already be installed, see spack-stack/README.md.
 
 set -eo pipefail
 
@@ -18,34 +20,32 @@ if [[ -z "${MACHINE}" ]]; then
   esac
 fi
 
-if [[ -z "${MACHINE}" ]]; then
-  echo "Usage: $0 <MACHINE>" >&2
-  echo "Example: $0 persee/xeon" >&2
-  echo "Or set GYSELA_MACHINE=persee/xeon" >&2
-  echo "Toolchains: toolchains/" >&2
+if [[ -z "${MACHINE}" || "${MACHINE}" != */* ]]; then
+  echo "Usage: $0 <SITE>/<ARCH>" >&2
+  echo "Example: $0 adastra/mi250" >&2
+  echo "Or set GYSELA_MACHINE=adastra/mi250" >&2
+  echo "Platforms: spack-stack/platforms/" >&2
   exit 1
 fi
+PLATFORM="${MACHINE%%/*}"
+ARCH="${MACHINE#*/}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${REPO_ROOT}"
 
-TOOLCHAIN_DIR="${REPO_ROOT}/toolchains/${MACHINE}"
-ENV_SH="${TOOLCHAIN_DIR}/environment.sh"
-TOOLCHAIN_CMAKE="${TOOLCHAIN_DIR}/toolchain.cmake"
-
-for f in "${ENV_SH}" "${TOOLCHAIN_CMAKE}"; do
-  if [[ ! -f "${f}" ]]; then
-    echo "Missing: ${f}" >&2
-    exit 1
-  fi
-done
+TOOLCHAIN_CMAKE="${REPO_ROOT}/spack-stack/platforms/${PLATFORM}/${ARCH}/toolchain.cmake"
+if [[ ! -f "${TOOLCHAIN_CMAKE}" ]]; then
+  echo "Unknown platform ${MACHINE}: no ${TOOLCHAIN_CMAKE}" >&2
+  echo "Check spack-stack/platforms/, or run: git submodule update --init spack-stack" >&2
+  exit 1
+fi
 
 echo ""
 echo "================================================"
-echo "Sourcing toolchain: ${MACHINE}"
+echo "Activating the spack-stack environment: ${MACHINE}"
 echo "================================================"
-source "${ENV_SH}"
-
+source "${REPO_ROOT}/spack-stack/activate.sh" \
+  --platform "${PLATFORM}" --arch "${ARCH}" --project mini-app-insitu
 
 echo ""
 echo "================================================"
@@ -63,7 +63,7 @@ fi
 source "${VENV_DIR}/bin/activate"
 
 EXTRAS="dev"
-if [[ "${MACHINE}" == persee/* ]]; then
+if [[ "${PLATFORM}" == persee ]]; then
   EXTRAS="${EXTRAS},cuda12"
 fi
 python -m pip install -e ".[${EXTRAS}]"
@@ -87,7 +87,6 @@ echo ""
 echo "================================================"
 echo "Run tests"
 echo "================================================"
-source "${ENV_SH}"
 pytest
 
 echo "==> Done"

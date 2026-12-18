@@ -12,55 +12,68 @@ cd gysela-mini-app_io
 git submodule update --init --recursive
 ```
 
-## Quick install
+## Software environment
 
-After cloning and initializing submodules:
+The dependencies come from the `mini-app-insitu` project of [spack-stack](https://github.com/gyselax/spack-stack), included as the `spack-stack` submodule and pinned to a release tag.
+
+The platforms are the directories `spack-stack/platforms/<site>/<arch>/`, for example:
+
+- `adastra/genoa` — Adastra (Genoa CPU)
+- `adastra/mi250` — Adastra (MI250)
+- `persee/xeon` — Persee (CPU); default of `installer.sh` on Persee hosts
+- `persee/v100` — Persee (V100)
+
+The environment is shared by the users of a platform. If it is not installed yet for the pinned version, build it once (this takes hours, see `spack-stack/README.md`):
 
 ```bash
-sh ./installer.sh <MACHINE>
+./spack-stack/install.sh --platform <site> --arch <arch> --project mini-app-insitu
 ```
 
-Example on Persee (CPU): `./installer.sh persee/xeon`
+Then activate it in every new shell or job script:
 
+```bash
+. ./spack-stack/activate.sh --platform <site> --arch <arch> --project mini-app-insitu
+```
 
-`<MACHINE>` is a folder under `toolchains/`.
-Available values:
+## Quick install
 
-- `a100.leonardo.spack` — Leonardo (A100)
-- `a100.raven.spack` — Raven (A100)
-- `docker.gyselalibxx_env` — Docker / CI
-- `genoa.gcc.adastra.spack` — Adastra (Genoa CPU)
-- `h100.jean-zay.spack` — Jean Zay (H100)
-- `mi250.hipcc.adastra.spack` — Adastra (MI250)
-- `persee/v100` — Persee (V100)
-- `persee/xeon` — Persee (CPU); default on Persee hosts if `<MACHINE>` is omitted
-- `v100.ruche` — Ruche (V100)
+After cloning and initializing submodules, activate the environment, create the Python venv, build and run the tests with:
+
+```bash
+./installer.sh <site>/<arch>
+```
+
+Example on Adastra (MI250): `./installer.sh adastra/mi250`
 
 ## Manual installation
 
 ```bash
-source toolchains/<MACHINE>/environment.sh
+. ./spack-stack/activate.sh --platform <site> --arch <arch> --project mini-app-insitu
 python -m venv .gys_env    # skip if .gys_env already exists
 source .gys_env/bin/activate
 pip install -e ".[dev]"
 ```
 
-For more details see [Gyselalib++ environment toolchains](https://gyselax.github.io/gyselalibxx/toolchains/index.html#environment-setup).
-
 ## Building
 
-By default, the deisa_bench app is built:
+By default, the deisa_bench app is built, with the toolchain file of the platform:
 
 ```bash
-cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=toolchains/<MACHINE>/toolchain.cmake
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=spack-stack/platforms/<site>/<arch>/toolchain.cmake
 cmake --build build -j 4
 ```
 
-For the docker toolchain, you should use the following in the docker container:
+## Updating the software environment
+
+To move to another spack-stack release:
+
 ```bash
-cmake -S . -B build
-cmake --build build -j 4
+git -C spack-stack fetch --tags
+git -C spack-stack checkout <tag>
+git add spack-stack
 ```
+
+Each release builds environments named after its version (`mini-app-insitu-<arch>-<version>`), so install the new one before using it.
 
 ## Python venv
 

@@ -331,7 +331,7 @@ machines:
 
           BASE_DIR=/lus/work/CT6/cad17895/ilucas/gysela-mini-app_io 
 
-          source $BASE_DIR/toolchains/adastra/genoa/environment.sh
+          source $BASE_DIR/spack-stack/activate.sh --platform adastra --arch genoa --project mini-app-insitu
           source $BASE_DIR/.gys_env/bin/activate
 
           unset LUA_PATH LUA_CPATH
@@ -581,7 +581,6 @@ machines:
           # Repo root: the parent of the directory iops is run from (IOPS workdir "./").
           #SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
           BASE_DIR=${BASE_DIR:-$(cd "{{ execution_dir }}/../../../../.." && pwd)}
-          TOOLCHAIN_ENV=${TOOLCHAIN_ENV:-${BASE_DIR}/toolchains/adastra/mi250/environment.sh}
           VENV_ACTIVATE=${VENV_ACTIVATE:-${BASE_DIR}/.gys_env/bin/activate}
 
           GYS_DEISA_BENCH_BIN=${GYS_DEISA_BENCH_BIN:-${BASE_DIR}/build/simulations/deisa_bench/gys_deisa_bench}
@@ -695,13 +694,13 @@ machines:
           cd "${LOG_DIR}"
 
           # shellcheck source=/dev/null
-          source "${TOOLCHAIN_ENV}"
+          source "${BASE_DIR}/spack-stack/activate.sh" --platform adastra --arch mi250 --project mini-app-insitu
           # shellcheck source=/dev/null
           source "${VENV_ACTIVATE}"
 
           unset LUA_PATH LUA_CPATH
 
-          export PYTHONPATH="${BASE_DIR}${PYTHONPATH:+:${PYTHONPATH}}:${VIRTUAL_ENV}/lib/python3.13/site-packages"
+          export PYTHONPATH="${BASE_DIR}${PYTHONPATH:+:${PYTHONPATH}}:$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
 
           export GYS_DIAG_MODE={{ diag_mode }}
           export OMP_NUM_THREADS=1

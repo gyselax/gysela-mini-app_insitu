@@ -69,7 +69,6 @@ set -x
 # Repo root, resolved from this script's own location (simulations/deisa_bench/ -> ../..).
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BASE_DIR=${BASE_DIR:-$(cd "${SCRIPT_DIR}/../.." && pwd)}
-TOOLCHAIN_ENV=${TOOLCHAIN_ENV:-${BASE_DIR}/toolchains/adastra/mi250/environment.sh}
 VENV_ACTIVATE=${VENV_ACTIVATE:-${BASE_DIR}/.gys_env/bin/activate}
 
 GYS_DEISA_BENCH_BIN=${GYS_DEISA_BENCH_BIN:-${BASE_DIR}/build/simulations/deisa_bench/gys_deisa_bench}
@@ -162,8 +161,8 @@ RAY_WORKER_CPU_SET=$(compress_ranges "${ALL_CPUS[@]:0:RAY_WORKER_CPUS}")
 # -----------------------------------------------------------------------------
 cd "${LOG_DIR}"
 
-# shellcheck source=/dev/null
-source "${TOOLCHAIN_ENV}"
+# shellcheck source=../../spack-stack/activate.sh
+source "${BASE_DIR}/spack-stack/activate.sh" --platform adastra --arch mi250 --project mini-app-insitu
 # shellcheck source=/dev/null
 source "${VENV_ACTIVATE}"
 

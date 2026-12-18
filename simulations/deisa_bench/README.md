@@ -72,7 +72,7 @@ Checkpoints therefore run back to back without blocking the simulation, at diagn
 
 ## Environment
 
-Follow the deisa/Dask installation instructions in the toolchain environment scripts ([`toolchains/persee/xeon/environment.sh`](../../toolchains/persee/xeon/environment.sh) on Persee, [`toolchains/adastra/genoa/environment.sh`](../../toolchains/adastra/genoa/environment.sh) on Adastra). The toolchain environment is sourced automatically by `deisa-dask_launch_script.sh`.
+deisa-dask, deisa-ray, Dask and Ray come with the `mini-app-insitu` Spack environment of the `spack-stack` submodule (see the [top-level README](../../README.md#software-environment)). The launch scripts activate it with `spack-stack/activate.sh`: `deisa-dask_launch_script.sh` on `adastra/genoa` on Adastra and `persee/xeon` elsewhere, `deisa-ray_launch_script.sh` on `adastra/mi250`.
 
 ## Running
 

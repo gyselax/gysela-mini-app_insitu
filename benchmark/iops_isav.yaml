@@ -290,7 +290,7 @@ machines:
 
           BASE_DIR=/lus/work/CT6/cad17895/ilucas/gysela-mini-app_io 
 
-          source $BASE_DIR/toolchains/adastra/genoa/environment.sh
+          source $BASE_DIR/spack-stack/activate.sh --platform adastra --arch genoa --project mini-app-insitu
           source $BASE_DIR/.gys_env/bin/activate
 
           unset LUA_PATH LUA_CPATH
@@ -415,7 +415,7 @@ machines:
  
           BASE_DIR=/lus/work/CT5/gen2224/ilucas/gysela-mini-app_io
  
-          source $BASE_DIR/toolchains/adastra/mi250/environment.sh
+          source $BASE_DIR/spack-stack/activate.sh --platform adastra --arch mi250 --project mini-app-insitu
           source $BASE_DIR/.gys_env/bin/activate
  
           unset LUA_PATH LUA_CPATH
